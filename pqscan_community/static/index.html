@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PQScan Community</title>
+<style>
+  :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#0b1220;color:#e8eef8}
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  body{margin:0}
+  main{width:min(900px,calc(100% - 2rem));margin:auto;padding:2.5rem 0 4rem}
+  h1{font-size:2rem;line-height:1.2;margin:0 0 .5rem}
+  h2{font-size:1.2rem;margin:0 0 1rem}
+  h3{font-size:1.02rem;margin:0 0 .3rem;overflow-wrap:anywhere}
+  p{color:#adbed4;margin:.6rem 0}
+  .tabs{display:flex;gap:.5rem;margin:1.6rem 0 0;flex-wrap:wrap}
+  button{padding:.65rem 1.1rem;border:0;border-radius:8px;background:#6de0c1;color:#09251e;font:inherit;font-weight:650;cursor:pointer}
+  button.plain,.tabs button{background:#1b3044;color:#dcebf8}
+  .tabs button[aria-selected=true]{background:#d9f9ee;color:#10332d}
+  button:disabled{opacity:.55;cursor:wait}
+  :focus-visible{outline:2px solid #81d8d0;outline-offset:2px}
+  .panel{background:#111e30;border:1px solid #29405a;border-radius:12px;padding:1.4rem;margin-top:1rem}
+  label{display:block;font-weight:650;margin-bottom:.5rem}
+  input[type=file]{display:block;width:100%;padding:.9rem;margin-bottom:1rem;border:1px dashed #60849c;border-radius:8px;background:#0a1728;color:#dce9f8}
+  .row{display:flex;gap:.5rem;flex-wrap:wrap}
+  .small{font-size:.9rem}
+  .error{color:#ffd2cb}
+  .warn{color:#ffd89a}
+  .item{border-top:1px solid #29405a;padding:.9rem 0}
+  .item p{margin:.2rem 0}
+  .good{color:#8ff0cf}.bad{color:#ffb3a7}.unsure{color:#ffd89a}
+</style>
+</head>
+<body>
+<main>
+  <h1>PQScan Community</h1>
+  <p>Find out where a network capture or a project still relies on cryptography that a quantum computer could break. Files are read in memory on this computer and are not saved.</p>
+  <div class="tabs" role="tablist" aria-label="Analysers">
+    <button role="tab" id="tab-capture" aria-controls="capture" aria-selected="true">Network capture</button>
+    <button role="tab" id="tab-audit" aria-controls="audit" aria-selected="false" tabindex="-1">Code and configuration</button>
+  </div>
+
+  <section class="panel" id="capture" role="tabpanel" aria-labelledby="tab-capture">
+    <form>
+      <label for="capture-file">PCAP or PCAPNG file, up to 20 MiB</label>
+      <input id="capture-file" type="file" accept=".pcap,.pcapng,.cap" required>
+      <div class="row"><button type="submit">Analyse capture</button><button type="button" class="plain" data-example>Try an example</button></div>
+    </form>
+    <p class="small">Start the capture before the connections open. PQScan reads the handshake at the start of TLS, SSH, QUIC, IKEv2 and other connections, and it can't classify a connection that was already running.</p>
+    <p class="small">These are passive observations. They don't prove who the server is, and finding nothing doesn't mean that a network is safe.</p>
+    <div class="result" aria-live="polite"></div>
+  </section>
+
+  <section class="panel" id="audit" role="tabpanel" aria-labelledby="tab-audit" hidden>
+    <form>
+      <label for="audit-file">ZIP of source and configuration files, up to 10 MiB</label>
+      <input id="audit-file" type="file" accept=".zip,application/zip" required>
+      <div class="row"><button type="submit">Analyse ZIP</button><button type="button" class="plain" data-example>Try an example</button></div>
+    </form>
+    <p class="small">Reads Python, JavaScript, TypeScript, Go, Terraform, YAML and common server configuration files. Limits: 5,000 entries, 40 MiB unpacked and 256 KiB per file. Test, example and dependency folders are skipped.</p>
+    <p class="small">These are text matches in files. They don't show what runs on a server, and finding nothing doesn't mean that a project is safe.</p>
+    <div class="result" aria-live="polite"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const MIB = 1024 * 1024;
+const VERDICT = {
+  pq_ok: ["Post-quantum key exchange was used", "good"],
+  no_pq: ["No post-quantum key exchange was offered", "bad"],
+  pq_downgraded: ["Post-quantum was offered, but classical was used", "bad"],
+  legacy_protocol: ["The protocol version is too old for post-quantum", "bad"],
+  server_pq_client_not: ["The server supports post-quantum, but the client did not offer it", "bad"],
+  resumed_no_fresh_kex: ["A resumed session with no new key exchange", "unsure"],
+  unknown: ["Not enough of the handshake was seen", "unsure"],
+};
+
+function make(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text !== undefined) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+function save(name, value) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2) + "\n"], {type: "application/json"}));
+  const a = make("a");
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function downloads(entries) {
+  const row = make("div", undefined, "row");
+  for (const [label, name, value] of entries) {
+    const b = make("button", label, "plain");
+    b.type = "button"; b.onclick = () => save(name, value); row.append(b);
+  }
+  return row;
+}
+
+function showCapture(d, box) {
+  box.append(make("h2", d.example ? "Example result (made-up handshake)" : "Result"));
+  box.append(make("p", `Connections classified: ${d.finding_count}. Packets read: ${d.packets}.`));
+  for (const w of d.warnings) box.append(make("p", w, "warn"));
+  if (d.omitted_findings) box.append(make("p", `Connections not shown: ${d.omitted_findings}. Split the capture to see them.`, "warn"));
+  for (const f of d.findings) {
+    const [text, cls] = VERDICT[f.observation] || [f.observation, "unsure"];
+    const item = make("div", undefined, "item");
+    item.append(make("h3", f.hostname ? `${f.hostname} (${f.server})` : f.server || f.protocol));
+    item.append(make("p", text, cls));
+    item.append(make("p", [f.tls_version || f.protocol.toUpperCase(),
+      f.selected_group ? `key exchange: ${f.selected_group}` : "key exchange not seen",
+      `evidence: ${f.evidence}`].join(" · "), "small"));
+    box.append(item);
+  }
+  box.append(downloads([["Download JSON", "pqscan-capture.json", d]]));
+}
+
+function showAudit(d, box) {
+  const {cbom, ...report} = d, c = d.coverage;
+  box.append(make("h2", d.example ? "Example result (made-up files)" : "Result"));
+  box.append(make("p", `Files scanned: ${c.files_scanned}. Files skipped: ${c.files_skipped}.`));
+  if (d.omitted_findings) box.append(make("p", `Findings not shown: ${d.omitted_findings}.`, "warn"));
+  if (c.lines_skipped_too_long) box.append(make("p", `Lines too long to read: ${c.lines_skipped_too_long}.`, "warn"));
+  for (const [title, items, format] of [
+    ["Server and deployment settings", [...d.config_findings, ...d.host_findings], x => x.setting || x.algorithm],
+    ["Cryptography in source code", d.source_inventory, x => `${x.algorithm} (${x.category.replaceAll("-", " ")})`],
+    ["Cloud encryption keys", d.cloud_key_advice, x => `${x.resource}: ${x.custody.replaceAll("-", " ")}. ${x.advice}`],
+  ]) {
+    box.append(make("h2", `${title}: ${items.length}`));
+    if (!items.length) box.append(make("p", "No matches in the scanned files."));
+    for (const x of items) {
+      const item = make("div", undefined, "item");
+      item.append(make("h3", format(x)), make("p", `${x.file}, line ${x.line}`, "small"));
+      box.append(item);
+    }
+  }
+  box.append(downloads([["Download JSON", "pqscan-audit.json", report], ["Download CBOM", "pqscan-cbom.json", cbom]]));
+}
+
+function analyser(id, max, path, example, show) {
+  const panel = document.getElementById(id), box = panel.querySelector(".result");
+  const form = panel.querySelector("form"), buttons = form.querySelectorAll("button");
+  const fail = text => box.replaceChildren(make("p", text, "error"));
+  async function run(url, options) {
+    buttons.forEach(b => b.disabled = true);
+    box.replaceChildren(make("p", "Analysing…"));
+    try {
+      const r = await fetch(url, {cache: "no-store", ...options});
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error);
+      box.replaceChildren();
+      show(d, box);
+    } catch (e) { fail(e.message || "The file could not be analysed."); }
+    finally { buttons.forEach(b => b.disabled = false); }
+  }
+  form.addEventListener("submit", e => {
+    e.preventDefault();
+    const file = form.querySelector("input").files[0];
+    if (file.size > max) return fail(`The file is larger than ${max / MIB} MiB.`);
+    run(path, {method: "POST", body: file, headers: {"Content-Type": "application/octet-stream"}});
+  });
+  form.querySelector("[data-example]").onclick = () => run(example);
+}
+analyser("capture", 20 * MIB, "/api/analyze", "/api/example", showCapture);
+analyser("audit", 10 * MIB, "/api/audit", "/api/audit/example", showAudit);
+
+const tabs = [...document.querySelectorAll("[role=tab]")];
+function select(tab) {
+  for (const t of tabs) {
+    const on = t === tab;
+    t.setAttribute("aria-selected", on); t.tabIndex = on ? 0 : -1;
+    document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+  }
+}
+tabs.forEach((t, i) => {
+  t.onclick = () => select(t);
+  t.onkeydown = e => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const next = tabs[(i + 1) % tabs.length];
+    select(next); next.focus();
+  };
+});
+</script>
+</body>
+</html>
