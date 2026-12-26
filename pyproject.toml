@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pqscan-community"
 dynamic = ["version"]
-description = "Local web page that finds classical and post-quantum cryptography in captures, code and configuration"
+description = "Check network captures, code and configuration for cryptography that quantum computers could break. A local web page: your files stay on your computer."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
